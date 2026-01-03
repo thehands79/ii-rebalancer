@@ -315,11 +315,7 @@
             : escapeHtml(h.symbol || "")}
       </td>
       <td class="num">${isFinite(h.units) ? h.units.toFixed(4) : ""}</td>
-      <td class="num">
-        ${h.manual
-            ? `<input type="number" step="0.01" min="0" value="${h.value.toFixed(2)}" data-value="${i}">`
-            : fmt2(h.value)}
-      </td>
+      <td class="num">${fmt2(h.value)}</td>
       <td class="num">
         <input type="number" step="0.01" min="0" max="100" value="${h.target.toFixed(2)}" data-i="${i}">
       </td>
@@ -395,27 +391,12 @@
       if (target.dataset.i !== undefined) {
         const idx = target.dataset.i;
         holdings[idx].target = Math.max(0, Number(target.value) || 0);
-
-        // Auto-calculate market value for manual investments
-        if (holdings[idx].manual && holdings[idx].value === 0 && holdings[idx].target > 0) {
-          const total = holdings.reduce((a, h) => a + h.value, 0);
-          const contribution = Number(el("contribution").value) || 0;
-          const totalAfter = total + contribution;
-          const sumPct = holdings.reduce((a, h) => a + h.target, 0);
-          const weight = sumPct ? holdings[idx].target / sumPct : 0;
-          holdings[idx].value = totalAfter * weight;
-          renderHoldings();
-        }
-
         updateTargetSum();
         renderPlan();
       } else if (target.dataset.name !== undefined) {
         holdings[target.dataset.name].name = target.value;
       } else if (target.dataset.symbol !== undefined) {
         holdings[target.dataset.symbol].symbol = target.value;
-      } else if (target.dataset.value !== undefined) {
-        holdings[target.dataset.value].value = Math.max(0, Number(target.value) || 0);
-        renderPlan();
       }
     });
 
