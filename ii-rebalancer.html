@@ -219,39 +219,82 @@
 
   <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
   <script>
-    /* ---------- Utilities ---------- */
+    /* ========================================
+       UTILITIES
+       ======================================== */
 
+    /** Get element by ID */
     const el = id => document.getElementById(id);
+
+    /** Format number to 2 decimal places with locale formatting */
     const fmt2 = n => isFinite(n)
       ? n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
       : "";
-    const escapeHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+    /** Escape HTML to prevent XSS attacks */
+    const escapeHtml = s => String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+    /** Clamp value between min and max */
+    const clamp = (val, min, max) => Math.max(min, Math.min(max, val));
+
+    /**
+     * Parse a value into a number, handling various formats:
+     * - Currency symbols (£, €)
+     * - Thousands separators (,)
+     * - Negative values in parentheses: (123.45)
+     * - Pence values: 100p = £1.00
+     */
     function parseNumber(v) {
       if (v === null || v === undefined) return NaN;
       let s = String(v).trim();
       if (!s) return NaN;
 
-      let isPence = false;
-      if (s.toLowerCase().endsWith("p")) {
-        isPence = true;
-        s = s.slice(0, -1);
-      }
+      // Handle pence notation (e.g., "100p" = £1.00)
+      const isPence = s.toLowerCase().endsWith("p");
+      if (isPence) s = s.slice(0, -1);
 
+      // Remove currency symbols and separators
       s = s.replace(/[£€,]/g, "").replace(/\s+/g, "");
-      const neg = s.startsWith("(") && s.endsWith(")");
-      const num = Number(neg ? s.slice(1, -1) : s);
+
+      // Handle negative values in parentheses: (123.45) = -123.45
+      const isNegative = s.startsWith("(") && s.endsWith(")");
+      if (isNegative) s = s.slice(1, -1);
+
+      const num = Number(s);
       if (!isFinite(num)) return NaN;
 
-      return (neg ? -num : num) / (isPence ? 100 : 1);
+      return (isNegative ? -num : num) / (isPence ? 100 : 1);
     }
 
-    /* ---------- State ---------- */
+    /**
+     * Extract symbol field from CSV row, handling BOM characters
+     * that may appear in CSV files exported from different systems
+     */
+    function extractSymbol(row) {
+      const entry = Object.entries(row).find(
+        ([key]) => key.replace(/\uFEFF/g, "").trim().toLowerCase() === "symbol"
+      );
+      return entry ? String(entry[1] || "").trim() : "";
+    }
+
+    /* ========================================
+       STATE
+       ======================================== */
 
     let holdings = [];
 
-    /* ---------- CSV Handling ---------- */
+    /* ========================================
+       CSV PARSING
+       ======================================== */
 
+    /**
+     * Parse and load CSV data into holdings array
+     * Sets initial target percentages based on current market values
+     */
     function loadCsv(text) {
       Papa.parse(text, {
         header: true,
@@ -260,15 +303,11 @@
           const rows = res.data;
           if (!rows.length) return setStatus("CSV contains no rows", "warn");
 
+          // Map CSV rows to holdings objects
           holdings = rows
             .map(r => ({
               name: r["Name"]?.trim(),
-              symbol: (() => {
-                const entry = Object.entries(r).find(
-                  ([k]) => k.replace(/\uFEFF/g, "").trim().toLowerCase() === "symbol"
-                );
-                return entry ? String(entry[1] || "").trim() : "";
-              })(),
+              symbol: extractSymbol(r),
               units: parseNumber(r["Qty"]),
               value: parseNumber(r["Market Value £"]),
               target: 0,
@@ -281,8 +320,11 @@
             return;
           }
 
-          const total = holdings.reduce((a, h) => a + h.value, 0);
-          holdings.forEach(h => h.target = h.value / total * 100);
+          // Set initial targets proportional to current values
+          const total = holdings.reduce((sum, h) => sum + h.value, 0);
+          if (total > 0) {
+            holdings.forEach(h => h.target = (h.value / total) * 100);
+          }
 
           setStatus(`Loaded ${holdings.length} holdings`, "ok");
           render();
@@ -290,13 +332,17 @@
       });
     }
 
-    /* ---------- Rendering ---------- */
+    /* ========================================
+       RENDERING
+       ======================================== */
 
+    /** Render both holdings and plan tables */
     function render() {
       renderHoldings();
       renderPlan();
     }
 
+    /** Render the holdings table with editable target percentages */
     function renderHoldings() {
       const tbody = el("holdingsTable").querySelector("tbody");
       tbody.innerHTML = "";
@@ -329,35 +375,47 @@
       updateTargetSum();
     }
 
+    /** Update the target percentage sum display and normalise button state */
     function updateTargetSum() {
-      const sum = holdings.reduce((a, h) => a + h.target, 0);
+      const sum = holdings.reduce((total, h) => total + h.target, 0);
       el("targetSum").textContent = `Target: ${sum.toFixed(2)}%`;
       el("normalise").disabled = !sum;
     }
 
-    /* ---------- Rebalancing ---------- */
-
+    /**
+     * Calculate and render the rebalance plan showing required trades
+     * Handles two modes:
+     * 1. With contribution: buy-only rebalancing using new cash
+     * 2. Without contribution: full rebalancing with buys and sells
+     */
     function renderPlan() {
       const tbody = el("planTable").querySelector("tbody");
       tbody.innerHTML = "";
 
-      const sumPct = holdings.reduce((a, h) => a + h.target, 0);
-      const total = holdings.reduce((a, h) => a + h.value, 0);
+      // Calculate portfolio totals
+      const sumPct = holdings.reduce((total, h) => total + h.target, 0);
+      const currentTotal = holdings.reduce((total, h) => total + h.value, 0);
       const contribution = Number(el("contribution").value) || 0;
-      const totalAfter = total + contribution;
+      const totalAfter = currentTotal + contribution;
       const roundTo = Number(el("roundTo").value) || 0;
 
+      // Calculate target values and required trades
       let trades = holdings.map(h => {
+        // Normalize target percentage to total
         const weight = sumPct ? h.target / sumPct : 0;
         const targetValue = totalAfter * weight;
         let trade = targetValue - h.value;
+
+        // Round trade amounts if specified
         if (roundTo) trade = Math.round(trade / roundTo) * roundTo;
+
         return { ...h, targetValue, trade };
       });
 
+      // Handle contribution mode: scale buy orders to match contribution amount
       if (contribution > 0) {
         const buys = trades.map(t => Math.max(0, t.trade));
-        const totalBuys = buys.reduce((a, b) => a + b, 0);
+        const totalBuys = buys.reduce((sum, buy) => sum + buy, 0);
         const scale = totalBuys ? Math.min(1, contribution / totalBuys) : 0;
         trades.forEach((t, i) => t.trade = Math.max(0, buys[i]) * scale);
         el("notes").textContent = "Buy-only rebalance using contribution";
@@ -365,73 +423,106 @@
         el("notes").textContent = "";
       }
 
+      // Sort by absolute trade amount (largest first)
       trades.sort((a, b) => Math.abs(b.trade) - Math.abs(a.trade));
 
+      // Render trade rows with color coding
       trades.forEach(t => {
         const tr = document.createElement("tr");
         const tradeClass = t.trade > 0 ? 'ok' : t.trade < 0 ? 'bad' : '';
         tr.innerHTML = `
-      <td>${t.name}</td>
+      <td>${escapeHtml(t.name)}</td>
       <td class="num">${fmt2(t.value)}</td>
       <td class="num">${fmt2(t.targetValue)}</td>
       <td class="num ${tradeClass}">${fmt2(t.trade)}</td>`;
         tbody.appendChild(tr);
       });
 
+      // Update summary
       el("summary").innerHTML = `
-    <span class="pill">Current £${fmt2(total)}</span>
+    <span class="pill">Current £${fmt2(currentTotal)}</span>
     <span class="pill">After £${fmt2(totalAfter)}</span>`;
     }
 
-    /* ---------- Events ---------- */
+    /* ========================================
+       EVENT HANDLERS
+       ======================================== */
 
-    // Event delegation for holdings table
+    // Event delegation for holdings table inputs (more efficient than individual listeners)
     el("holdingsTable").addEventListener("input", e => {
       const target = e.target;
+      const idx = target.dataset.i || target.dataset.name || target.dataset.symbol;
+
       if (target.dataset.i !== undefined) {
-        const idx = target.dataset.i;
-        holdings[idx].target = Math.max(0, Number(target.value) || 0);
+        // Target percentage changed - clamp to 0-100 range
+        holdings[idx].target = clamp(Number(target.value) || 0, 0, 100);
         updateTargetSum();
         renderPlan();
       } else if (target.dataset.name !== undefined) {
-        holdings[target.dataset.name].name = target.value;
+        // Investment name changed
+        holdings[idx].name = target.value;
       } else if (target.dataset.symbol !== undefined) {
-        holdings[target.dataset.symbol].symbol = target.value;
+        // Investment symbol changed
+        holdings[idx].symbol = target.value;
       }
     });
 
+    // Remove holding button handler
     el("holdingsTable").addEventListener("click", e => {
       if (e.target.dataset.remove !== undefined) {
-        const idx = Number(e.target.dataset.remove);
-        holdings.splice(idx, 1);
+        holdings.splice(Number(e.target.dataset.remove), 1);
         render();
       }
     });
 
+    // CSV file upload handler
     el("file").addEventListener("change", e => {
-      const f = e.target.files[0];
-      if (!f) return;
-      const r = new FileReader();
-      r.onload = () => loadCsv(r.result);
-      r.readAsText(f);
+      const file = e.target.files[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = () => loadCsv(reader.result);
+      reader.onerror = () => setStatus("Failed to read file", "bad");
+      reader.readAsText(file);
     });
 
+    /**
+     * Normalise button: Scale all target percentages to sum to exactly 100%
+     * Adjusts largest holding to compensate for floating-point rounding errors
+     */
     el("normalise").addEventListener("click", () => {
       if (!holdings.length) return;
-      const sum = holdings.reduce((a, h) => a + h.target, 0);
+
+      const sum = holdings.reduce((total, h) => total + h.target, 0);
       if (!sum) return;
-      holdings.forEach(h => h.target = h.target * 100 / sum);
-      // Force sum to exactly 100% by adjusting largest holding
-      const largestIdx = holdings.reduce((max, h, i) => h.target > holdings[max].target ? i : max, 0);
-      const actualSum = holdings.reduce((a, h) => a + h.target, 0);
+
+      // Scale all targets proportionally
+      holdings.forEach(h => h.target = (h.target * 100) / sum);
+
+      // Fix floating-point errors by adjusting largest holding
+      const largestIdx = holdings.reduce(
+        (maxIdx, h, i) => h.target > holdings[maxIdx].target ? i : maxIdx,
+        0
+      );
+      const actualSum = holdings.reduce((total, h) => total + h.target, 0);
       holdings[largestIdx].target += 100 - actualSum;
+
       render();
     });
 
-    el("contribution").addEventListener("input", renderPlan);
-    el("roundTo").addEventListener("input", renderPlan);
+    // Contribution input: validate and trigger recalculation
+    el("contribution").addEventListener("input", e => {
+      e.target.value = Math.max(0, Number(e.target.value) || 0);
+      renderPlan();
+    });
 
-    // Add investment button
+    // Round-to input: validate (must be non-negative integer) and trigger recalculation
+    el("roundTo").addEventListener("input", e => {
+      e.target.value = Math.max(0, Math.floor(Number(e.target.value) || 0));
+      renderPlan();
+    });
+
+    // Add new investment button
     el("addHolding").addEventListener("click", () => {
       holdings.push({
         name: "New investment",
@@ -439,15 +530,16 @@
         units: NaN,
         value: 0,
         target: 0,
-        manual: true
+        manual: true  // Flag to enable editable name/symbol fields
       });
       render();
     });
 
+    /** Display status message with optional styling */
     function setStatus(msg, cls = "muted") {
-      const s = el("status");
-      s.className = cls;
-      s.textContent = msg;
+      const statusEl = el("status");
+      statusEl.className = cls;
+      statusEl.textContent = msg;
     }
   </script>
 
