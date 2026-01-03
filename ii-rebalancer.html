@@ -393,7 +393,20 @@
     el("holdingsTable").addEventListener("input", e => {
       const target = e.target;
       if (target.dataset.i !== undefined) {
-        holdings[target.dataset.i].target = Math.max(0, Number(target.value) || 0);
+        const idx = target.dataset.i;
+        holdings[idx].target = Math.max(0, Number(target.value) || 0);
+
+        // Auto-calculate market value for manual investments
+        if (holdings[idx].manual && holdings[idx].value === 0 && holdings[idx].target > 0) {
+          const total = holdings.reduce((a, h) => a + h.value, 0);
+          const contribution = Number(el("contribution").value) || 0;
+          const totalAfter = total + contribution;
+          const sumPct = holdings.reduce((a, h) => a + h.target, 0);
+          const weight = sumPct ? holdings[idx].target / sumPct : 0;
+          holdings[idx].value = totalAfter * weight;
+          renderHoldings();
+        }
+
         updateTargetSum();
         renderPlan();
       } else if (target.dataset.name !== undefined) {
