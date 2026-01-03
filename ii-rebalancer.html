@@ -433,7 +433,12 @@
 
     el("normalise").addEventListener("click", () => {
       const sum = holdings.reduce((a, h) => a + h.target, 0);
+      if (!sum) return;
       holdings.forEach(h => h.target = h.target * 100 / sum);
+      // Force sum to exactly 100% by adjusting largest holding
+      const largestIdx = holdings.reduce((max, h, i) => h.target > holdings[max].target ? i : max, 0);
+      const actualSum = holdings.reduce((a, h) => a + h.target, 0);
+      holdings[largestIdx].target += 100 - actualSum;
       render();
     });
 
