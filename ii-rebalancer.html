@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport"
+        content="width=device-width,initial-scale=1" />
+  <title>ii SIPP Portfolio Rebalancer</title>
+
+  <style>
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      margin: 24px;
+    }
+
+    h1 {
+      font-size: 22px;
+      margin-bottom: 6px;
+    }
+
+    .muted {
+      color: #666;
+      font-size: 13px;
+    }
+
+    .warn {
+      color: #8a4b00;
+    }
+
+    .ok {
+      color: #0b6b2a;
+    }
+
+    .bad {
+      color: #8b0000;
+    }
+
+    .card {
+      border: 1px solid #ddd;
+      border-radius: 10px;
+      padding: 14px;
+      margin: 14px 0;
+    }
+
+    .row {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    label {
+      font-size: 13px;
+    }
+
+    input[type="number"],
+    input[type="file"] {
+      padding: 6px 8px;
+    }
+
+    button {
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid #aaa;
+      background: #f6f6f6;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    th,
+    td {
+      border-bottom: 1px solid #eee;
+      padding: 8px 6px;
+      font-size: 13px;
+    }
+
+    th {
+      text-align: left;
+      font-weight: 600;
+    }
+
+    td.num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid #ddd;
+      font-size: 12px;
+      margin-right: 6px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+
+    @media (max-width: 900px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+
+<body>
+
+  <h1>Interactive Investor – SIPP Rebalancer</h1>
+  <div class="muted">
+    Upload an ii CSV, set target percentages, and see buy / sell amounts.
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div>
+        <label>Upload ii CSV</label><br />
+        <input id="file"
+               type="file"
+               accept=".csv,text/csv">
+      </div>
+
+      <div>
+        <label>Cash contribution (£, optional)</label><br />
+        <input id="contribution"
+               type="number"
+               value="0"
+               min="0"
+               step="0.01">
+      </div>
+
+      <div>
+        <label>Round trades to (£)</label><br />
+        <input id="roundTo"
+               type="number"
+               value="1"
+               min="0"
+               step="1">
+      </div>
+
+      <div style="flex:1"></div>
+
+      <button id="normalise"
+              disabled>Normalise to 100%</button>
+      <button id="addHolding">Add investment</button>
+    </div>
+
+    <div id="status"
+         class="muted"
+         style="margin-top:10px;"></div>
+  </div>
+
+  <div class="grid">
+
+    <div class="card">
+      <div class="row"
+           style="justify-content: space-between;">
+        <strong>Holdings</strong>
+        <span id="targetSum"
+              class="pill">Target: 0%</span>
+      </div>
+
+      <table id="holdingsTable">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Symbol</th>
+            <th class="num">Units</th>
+            <th class="num">Market Value (£)</th>
+            <th class="num">Target %</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <strong>Rebalance plan</strong>
+      <div class="muted"
+           style="margin:6px 0;">
+        Positive = buy, negative = sell
+      </div>
+
+      <div id="summary"
+           class="muted"
+           style="margin-bottom:8px;"></div>
+
+      <table id="planTable">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th class="num">Current (£)</th>
+            <th class="num">Target (£)</th>
+            <th class="num">Trade (£)</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+
+      <div id="notes"
+           class="muted"
+           style="margin-top:8px;"></div>
+    </div>
+
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+  <script>
+    /* ---------- Utilities ---------- */
+
+    const el = id => document.getElementById(id);
+    const fmt2 = n => isFinite(n)
+      ? n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+      : "";
+
+    function parseNumber(v) {
+      if (v === null || v === undefined) return NaN;
+      let s = String(v).trim();
+      if (!s) return NaN;
+
+      let isPence = false;
+      if (s.toLowerCase().endsWith("p")) {
+        isPence = true;
+        s = s.slice(0, -1);
+      }
+
+      s = s.replace(/[£€,]/g, "").replace(/\s+/g, "");
+      const neg = s.startsWith("(") && s.endsWith(")");
+      const num = Number(neg ? s.slice(1, -1) : s);
+      if (!isFinite(num)) return NaN;
+
+      return (neg ? -num : num) / (isPence ? 100 : 1);
+    }
+
+    /* ---------- State ---------- */
+
+    let holdings = [];
+
+    /* ---------- CSV Handling ---------- */
+
+    function loadCsv(text) {
+      Papa.parse(text, {
+        header: true,
+        skipEmptyLines: true,
+        complete: (res) => {
+          const rows = res.data;
+          if (!rows.length) return setStatus("CSV contains no rows", "warn");
+
+          holdings = rows
+            .map(r => ({
+              name: r["Name"]?.trim(),
+              symbol: (() => {
+                const entry = Object.entries(r).find(
+                  ([k]) => k.replace(/\uFEFF/g, "").trim().toLowerCase() === "symbol"
+                );
+                return entry ? String(entry[1] || "").trim() : "";
+              })(),
+              units: parseNumber(r["Qty"]),
+              value: parseNumber(r["Market Value £"]),
+              target: 0
+            }))
+            .filter(h => h.name && isFinite(h.value));
+
+          if (!holdings.length) {
+            setStatus("No usable holdings found", "bad");
+            return;
+          }
+
+          const total = holdings.reduce((a, h) => a + h.value, 0);
+          holdings.forEach(h => h.target = h.value / total * 100);
+
+          setStatus(`Loaded ${holdings.length} holdings`, "ok");
+          render();
+        }
+      });
+    }
+
+    /* ---------- Rendering ---------- */
+
+    function render() {
+      renderHoldings();
+      renderPlan();
+    }
+
+    function renderHoldings() {
+      const tbody = el("holdingsTable").querySelector("tbody");
+      tbody.innerHTML = "";
+
+      holdings.forEach((h, i) => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+      <td>${h.name}</td>
+      <td>${h.symbol || ""}</td>
+      <td class="num">${isFinite(h.units) ? h.units.toFixed(4) : ""}</td>
+      <td class="num">${fmt2(h.value)}</td>
+      <td class="num">
+        <input type="number" step="0.01" value="${h.target.toFixed(2)}" data-i="${i}">
+      </td>
+      <td>
+        <button data-remove="${i}">✕</button>
+      </td>
+      `;
+        tbody.appendChild(tr);
+      });
+
+      // Target % input listeners
+      tbody.querySelectorAll("input[data-i]").forEach(inp => {
+        inp.addEventListener("input", e => {
+          holdings[e.target.dataset.i].target = Number(e.target.value) || 0;
+          renderPlan();
+        });
+      });
+
+      // Remove button listeners
+      tbody.querySelectorAll("button[data-remove]").forEach(btn => {
+        btn.addEventListener("click", e => {
+          const idx = Number(e.target.dataset.remove);
+          holdings.splice(idx, 1);
+          render();
+        });
+      });
+
+
+      updateTargetSum();
+    }
+
+    function updateTargetSum() {
+      const sum = holdings.reduce((a, h) => a + h.target, 0);
+      el("targetSum").textContent = `Target: ${sum.toFixed(2)}%`;
+      el("normalise").disabled = !sum;
+    }
+
+    /* ---------- Rebalancing ---------- */
+
+    function renderPlan() {
+      const tbody = el("planTable").querySelector("tbody");
+      tbody.innerHTML = "";
+
+      const sumPct = holdings.reduce((a, h) => a + h.target, 0);
+      const total = holdings.reduce((a, h) => a + h.value, 0);
+      const contribution = Number(el("contribution").value) || 0;
+      const totalAfter = total + contribution;
+      const roundTo = Number(el("roundTo").value) || 0;
+
+      let trades = holdings.map(h => {
+        const weight = sumPct ? h.target / sumPct : 0;
+        const targetValue = totalAfter * weight;
+        let trade = targetValue - h.value;
+        if (roundTo) trade = Math.round(trade / roundTo) * roundTo;
+        return { ...h, targetValue, trade };
+      });
+
+      if (contribution > 0) {
+        const buys = trades.map(t => Math.max(0, t.trade));
+        const totalBuys = buys.reduce((a, b) => a + b, 0);
+        const scale = totalBuys ? Math.min(1, contribution / totalBuys) : 0;
+        trades.forEach((t, i) => t.trade = Math.max(0, buys[i]) * scale);
+        el("notes").textContent = "Buy-only rebalance using contribution";
+      } else {
+        el("notes").textContent = "";
+      }
+
+      trades.sort((a, b) => Math.abs(b.trade) - Math.abs(a.trade));
+
+      trades.forEach(t => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+      <td>${t.name}</td>
+      <td class="num">${fmt2(t.value)}</td>
+      <td class="num">${fmt2(t.targetValue)}</td>
+      <td class="num">${fmt2(t.trade)}</td>`;
+        tbody.appendChild(tr);
+      });
+
+      el("summary").innerHTML = `
+    <span class="pill">Current £${fmt2(total)}</span>
+    <span class="pill">After £${fmt2(totalAfter)}</span>`;
+    }
+
+    /* ---------- Events ---------- */
+
+    el("file").addEventListener("change", e => {
+      const f = e.target.files[0];
+      if (!f) return;
+      const r = new FileReader();
+      r.onload = () => loadCsv(r.result);
+      r.readAsText(f);
+    });
+
+    el("normalise").addEventListener("click", () => {
+      const sum = holdings.reduce((a, h) => a + h.target, 0);
+      holdings.forEach(h => h.target = h.target * 100 / sum);
+      render();
+    });
+
+    el("contribution").addEventListener("input", renderPlan);
+    el("roundTo").addEventListener("input", renderPlan);
+
+    // Add investment button
+    el("addHolding").addEventListener("click", () => {
+      holdings.push({
+        name: "New investment",
+        symbol: "",
+        units: NaN,
+        value: 0,
+        target: 0
+      });
+      render();
+    });
+
+    function setStatus(msg, cls = "muted") {
+      const s = el("status");
+      s.className = cls;
+      s.textContent = msg;
+    }
+  </script>
+
+</body>
+
+</html>
