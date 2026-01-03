@@ -270,7 +270,8 @@
               })(),
               units: parseNumber(r["Qty"]),
               value: parseNumber(r["Market Value £"]),
-              target: 0
+              target: 0,
+              manual: false
             }))
             .filter(h => h.name && isFinite(h.value));
 
@@ -302,10 +303,22 @@
       holdings.forEach((h, i) => {
         const tr = document.createElement("tr");
         tr.innerHTML = `
-      <td>${h.name}</td>
-      <td>${h.symbol || ""}</td>
+      <td>
+        ${h.manual
+            ? `<input type="text" value="${h.name}" data-name="${i}">`
+            : h.name}
+      </td>
+      <td>
+        ${h.manual
+            ? `<input type="text" value="${h.symbol || ""}" data-symbol="${i}">`
+            : (h.symbol || "")}
+      </td>
       <td class="num">${isFinite(h.units) ? h.units.toFixed(4) : ""}</td>
-      <td class="num">${fmt2(h.value)}</td>
+      <td class="num">
+        ${h.manual
+            ? `<input type="number" step="0.01" value="${h.value.toFixed(2)}" data-value="${i}">`
+            : fmt2(h.value)}
+      </td>
       <td class="num">
         <input type="number" step="0.01" value="${h.target.toFixed(2)}" data-i="${i}">
       </td>
@@ -333,6 +346,23 @@
         });
       });
 
+      tbody.querySelectorAll("input[data-name]").forEach(inp => {
+        inp.addEventListener("input", e => {
+          holdings[e.target.dataset.name].name = e.target.value;
+        });
+      });
+      tbody.querySelectorAll("input[data-symbol]").forEach(inp => {
+        inp.addEventListener("input", e => {
+          holdings[e.target.dataset.symbol].symbol = e.target.value;
+        });
+      });
+
+      tbody.querySelectorAll("input[data-value]").forEach(inp => {
+        inp.addEventListener("input", e => {
+          holdings[e.target.dataset.value].value = Number(e.target.value) || 0;
+          renderPlan();
+        });
+      });
 
       updateTargetSum();
     }
@@ -377,11 +407,12 @@
 
       trades.forEach(t => {
         const tr = document.createElement("tr");
+        const tradeClass = t.trade > 0 ? 'ok' : t.trade < 0 ? 'bad' : '';
         tr.innerHTML = `
       <td>${t.name}</td>
       <td class="num">${fmt2(t.value)}</td>
       <td class="num">${fmt2(t.targetValue)}</td>
-      <td class="num">${fmt2(t.trade)}</td>`;
+      <td class="num ${tradeClass}">${fmt2(t.trade)}</td>`;
         tbody.appendChild(tr);
       });
 
@@ -416,7 +447,8 @@
         symbol: "",
         units: NaN,
         value: 0,
-        target: 0
+        target: 0,
+        manual: true
       });
       render();
     });
